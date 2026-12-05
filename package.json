@@ -1,6 +1,6 @@
 {
   "name": "murmur",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Dictée vocale locale pour le français, transcrite par whisper.cpp sur la carte graphique",
   "author": "qyrn",
   "license": "MIT",
