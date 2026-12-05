@@ -9,6 +9,7 @@ let chunks: Blob[] = []
 let audioContext: AudioContext | null = null
 let analyser: AnalyserNode | null = null
 let levelTimer: number | null = null
+let reportAudioLevel: (level: number) => void = () => undefined
 
 function startLevelMetering(stream: MediaStream): void {
   const levelEnvelope = createVoiceLevelMeter()
@@ -24,7 +25,7 @@ function startLevelMetering(stream: MediaStream): void {
       return
     }
     analyser.getFloatTimeDomainData(samples)
-    window.recorderApi.sendAudioLevel(levelEnvelope(rootMeanSquare(samples)))
+    reportAudioLevel(levelEnvelope(rootMeanSquare(samples)))
   }, 50)
 }
 
@@ -79,21 +80,24 @@ async function stopRecording(): Promise<void> {
   recorder = null
 }
 
-window.addEventListener('beforeunload', releaseMicrophone)
+export function initDictationRecorder(onAudioLevel: (level: number) => void): void {
+  reportAudioLevel = onAudioLevel
+  window.addEventListener('beforeunload', releaseMicrophone)
 
-window.recorderApi.onToggle((action) => {
-  if (action === 'start') {
-    if (startHotkeyDictation()) {
-      return
+  window.recorderApi.onToggle((action) => {
+    if (action === 'start') {
+      if (startHotkeyDictation()) {
+        return
+      }
+      startRecording().catch((err: unknown) => {
+        releaseMicrophone()
+        const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+        window.recorderApi.sendRecordingError(message)
+      })
+    } else if (!finishHotkeyDictation()) {
+      void stopRecording()
     }
-    startRecording().catch((err: unknown) => {
-      releaseMicrophone()
-      const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
-      window.recorderApi.sendRecordingError(message)
-    })
-  } else if (!finishHotkeyDictation()) {
-    void stopRecording()
-  }
-})
+  })
 
-initHandsFree()
+  initHandsFree(onAudioLevel)
+}

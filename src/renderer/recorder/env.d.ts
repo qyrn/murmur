@@ -7,7 +7,6 @@ declare global {
     onToggle: (callback: (action: 'start' | 'stop') => void) => void
     getMicrophoneDeviceId: () => Promise<string | null>
     sendRecordingStopped: (audio: ArrayBuffer) => void
-    sendAudioLevel: (level: number) => void
     sendRecordingError: (message: string) => void
     onHandsFreeMode: (callback: (command: HandsFreeCommand) => void) => void
     onHandsFreeFinish: (callback: () => void) => void

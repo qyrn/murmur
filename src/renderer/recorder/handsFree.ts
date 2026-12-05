@@ -23,6 +23,7 @@ type Phase = 'off' | 'ready' | 'standby' | 'dictating'
 type DictationTrigger = 'voice' | 'hotkey'
 
 let vad: MicVAD | null = null
+let reportAudioLevel: (level: number) => void = () => undefined
 let phase: Phase = 'off'
 let dictationTrigger: DictationTrigger = 'voice'
 let lastFrameAt = 0
@@ -165,7 +166,7 @@ export function finishHotkeyDictation(): boolean {
 }
 
 function trackDictation(isSpeech: boolean, voiceLevel: number): void {
-  window.recorderApi.sendAudioLevel(voiceLevel)
+  reportAudioLevel(voiceLevel)
   if (dictationTrigger === 'hotkey') {
     return
   }
@@ -267,7 +268,8 @@ async function applyCommand(command: HandsFreeCommand): Promise<void> {
   }
 }
 
-export function initHandsFree(): void {
+export function initHandsFree(onAudioLevel: (level: number) => void): void {
+  reportAudioLevel = onAudioLevel
   window.recorderApi.onHandsFreeMode((command) => {
     commandQueue = commandQueue
       .then(() => applyCommand(command))

@@ -90,7 +90,6 @@ app.on('child-process-gone', (_event, details) => {
 })
 
 let tray: Tray | null = null
-let recorderWindow: BrowserWindow | null = null
 let settingsWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
 let appState: AppState = 'idle'
@@ -160,34 +159,6 @@ function setAppState(state: AppState): void {
   }
 }
 
-function createRecorderWindow(): BrowserWindow {
-  const win = new BrowserWindow({
-    show: false,
-    webPreferences: {
-      preload: join(__dirname, '../preload/recorder.mjs'),
-      sandbox: false
-    }
-  })
-  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
-    console.error(`[recorder] did-fail-load ${errorCode} ${errorDescription}`)
-  })
-  win.webContents.on('render-process-gone', (_event, details) => {
-    console.error('[recorder] render-process-gone', details)
-  })
-  win.webContents.on('console-message', (event) => {
-    if (event.level === 'error' || event.level === 'warning') {
-      console.error(`[recorder] ${event.message}`)
-    }
-  })
-  win.webContents.on('did-finish-load', () => syncHandsFree(true))
-  if (process.env['ELECTRON_RENDERER_URL']) {
-    win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/recorder/index.html`)
-  } else {
-    win.loadFile(join(__dirname, '../renderer/recorder/index.html'))
-  }
-  return win
-}
-
 const OVERLAY_WIDTH = 220
 const OVERLAY_HEIGHT = 64
 const OVERLAY_MARGIN = 64
@@ -239,14 +210,27 @@ function createOverlayWindow(): BrowserWindow {
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/overlay.mjs'),
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   })
   win.setAlwaysOnTop(true, 'screen-saver')
   win.setIgnoreMouseEvents(true)
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
+    console.error(`[overlay] did-fail-load ${errorCode} ${errorDescription}`)
+  })
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[overlay] render-process-gone', details)
+  })
+  win.webContents.on('console-message', (event) => {
+    if (event.level === 'error' || event.level === 'warning') {
+      console.error(`[overlay] ${event.message}`)
+    }
+  })
   win.webContents.on('did-finish-load', () => {
     pushOverlayConfig()
     win.webContents.send(IpcChannel.OverlayState, appState)
+    syncHandsFree(true)
   })
   if (process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/overlay/index.html`)
@@ -323,7 +307,7 @@ async function toggleDictation(): Promise<void> {
       await ensureWhisperServer(settings.model)
       setAppState('recording')
       recordingStartedAt = Date.now()
-      recorderWindow?.webContents.send(IpcChannel.ToggleDictation, 'start')
+      overlayWindow?.webContents.send(IpcChannel.ToggleDictation, 'start')
     } catch (err) {
       console.error(err)
       showTransientError()
@@ -333,7 +317,7 @@ async function toggleDictation(): Promise<void> {
 
   if (appState === 'recording') {
     const channel = handsFreeDictating ? IpcChannel.HandsFreeFinish : IpcChannel.ToggleDictation
-    recorderWindow?.webContents.send(channel, 'stop')
+    overlayWindow?.webContents.send(channel, 'stop')
   }
 }
 
@@ -382,7 +366,7 @@ function syncHandsFree(force = false): void {
   }
   handsFreeMode = mode
   handsFreeHearing = false
-  recorderWindow?.webContents.send(IpcChannel.HandsFreeMode, {
+  overlayWindow?.webContents.send(IpcChannel.HandsFreeMode, {
     mode,
     silenceSeconds: settings.handsFreeSilenceSeconds
   })
@@ -595,9 +579,6 @@ function registerIpcHandlers(): void {
     setAppState('error')
     setTimeout(() => setAppState('idle'), 2500)
   })
-  ipcMain.on(IpcChannel.AudioLevel, (_event, level: number) => {
-    overlayWindow?.webContents.send(IpcChannel.AudioLevel, level)
-  })
   ipcMain.handle(IpcChannel.GetHistory, () => loadHistory())
   ipcMain.handle(IpcChannel.UpdateHistoryText, (_event, timestamp: unknown, text: unknown) => {
     const isValidText = typeof text === 'string' && text.trim().length > 0 && text.length <= MAX_CORRECTED_TEXT_LENGTH
@@ -672,7 +653,6 @@ app.whenReady().then(async () => {
   applyInterfaceLanguage(settings.interfaceLanguage)
   registerIpcHandlers()
   createTray()
-  recorderWindow = createRecorderWindow()
   overlayWindow = createOverlayWindow()
   const screenshotDir = process.env['MURMUR_SCREENSHOT']
   if (screenshotDir) {
