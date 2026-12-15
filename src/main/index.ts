@@ -20,7 +20,14 @@ import {
 import { loadHistory, appendHistoryEntry, updateHistoryText } from './historyStore'
 import { captureScreenshots, prepareScreenshotSwitches } from './screenshotMode'
 import { watchFullscreenApps } from './fullscreenGuard'
-import { ensureWhisperServer, stopWhisperServer } from './whisperServer'
+import { ensureWhisperServer, isServerOnCpu, restartWhisperServerOnCpu, stopWhisperServer } from './whisperServer'
+import {
+  hasFailedDictation,
+  loadLatestFailedDictation,
+  removeFailedDictation,
+  saveFailedDictation,
+  type DictationKind
+} from './failedDictations'
 import { downloadModel, findModelFile, installedModels } from './modelStore'
 import { transcribeAudio, transcribeHandsFreeAudio, transcribeVoiceCommand } from './transcribe'
 import type { DictationVocabulary } from './transcribe'
@@ -438,28 +445,62 @@ function loadVocabulary(): DictationVocabulary {
   }
 }
 
-function handleRecordingStopped(audio: ArrayBuffer): Promise<void> {
-  return completeDictation(async () => {
+async function handleRecordingStopped(audio: ArrayBuffer): Promise<void> {
+  setAppState('transcribing')
+  let wav: ArrayBuffer
+  try {
     const audioBuffer = Buffer.from(audio)
     const source = audioBuffer.subarray(0, 4).toString('latin1') === 'RIFF' ? 'flux mains libres' : 'micro dédié'
     console.log(`[debug] audio recu du renderer (${source}) : ${audioBuffer.byteLength} octets`)
-    const wav = await convertToWav16kMono(audioBuffer)
-    console.log(`[debug] wav converti : ${wav.byteLength} octets`)
-    const wavArrayBuffer = wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) as ArrayBuffer
-    return transcribeAudio(wavArrayBuffer, loadVocabulary())
-  })
+    const converted = await convertToWav16kMono(audioBuffer)
+    console.log(`[debug] wav converti : ${converted.byteLength} octets`)
+    wav = converted.buffer.slice(converted.byteOffset, converted.byteOffset + converted.byteLength) as ArrayBuffer
+  } catch (err) {
+    console.error(err)
+    showTransientError()
+    return
+  }
+  return completeDictation(wav, 'dictation', null)
 }
 
 function handleHandsFreeAudio(wav: ArrayBuffer): Promise<void> {
   handsFreeDictating = false
   console.log(`[mains libres] audio recu : ${wav.byteLength} octets`)
-  return completeDictation(() => transcribeHandsFreeAudio(wav, loadVocabulary()))
+  return completeDictation(wav, 'handsfree', null)
 }
 
-async function completeDictation(transcribe: () => Promise<string>): Promise<void> {
+function transcribeByKind(wav: ArrayBuffer, kind: DictationKind): Promise<string> {
+  const vocabulary = loadVocabulary()
+  return kind === 'handsfree' ? transcribeHandsFreeAudio(wav, vocabulary) : transcribeAudio(wav, vocabulary)
+}
+
+async function transcribeWithCpuFallback(wav: ArrayBuffer, kind: DictationKind): Promise<string> {
+  try {
+    await ensureWhisperServer(settings.model)
+    return await transcribeByKind(wav, kind)
+  } catch (err) {
+    if (isServerOnCpu()) {
+      throw err
+    }
+    console.error('[debug] transcription GPU échouée, repli sur le CPU :', err)
+    await restartWhisperServerOnCpu(settings.model)
+    return transcribeByKind(wav, kind)
+  }
+}
+
+function keepFailedDictation(wav: ArrayBuffer, kind: DictationKind): void {
+  try {
+    console.error(`[debug] dictée ratée gardée : ${saveFailedDictation(wav, kind)}`)
+    refreshTrayMenu()
+  } catch (err) {
+    console.error('[debug] impossible de garder la dictée ratée :', err)
+  }
+}
+
+async function completeDictation(wav: ArrayBuffer, kind: DictationKind, retriedPath: string | null): Promise<void> {
   try {
     setAppState('transcribing')
-    const text = await transcribe()
+    const text = await transcribeWithCpuFallback(wav, kind)
     console.log(`[debug] texte transcrit : ${text.length} caractères`)
 
     const trimmed = text.trim()
@@ -483,13 +524,32 @@ async function completeDictation(transcribe: () => Promise<string>): Promise<voi
         text: trimmed
       })
     }
+    if (retriedPath !== null) {
+      removeFailedDictation(retriedPath)
+      refreshTrayMenu()
+    }
   } catch (err) {
     console.error(err)
-    setAppState('error')
-    setTimeout(() => setAppState('idle'), 2000)
+    if (retriedPath === null) {
+      keepFailedDictation(wav, kind)
+    }
+    showTransientError()
     return
   }
   setAppState('idle')
+}
+
+async function retryFailedDictation(): Promise<void> {
+  if (appState !== 'idle') {
+    return
+  }
+  const failed = loadLatestFailedDictation()
+  if (!failed) {
+    refreshTrayMenu()
+    return
+  }
+  console.log(`[debug] nouvel essai de la dictée ratée : ${failed.path}`)
+  await completeDictation(failed.wav, failed.kind, failed.path)
 }
 
 const HOTKEY_DEBOUNCE_MS = 400
@@ -537,7 +597,7 @@ function registerIpcHandlers(): void {
     settings = next
     saveSettings(settings)
     applyInterfaceLanguage(settings.interfaceLanguage)
-    tray?.setContextMenu(buildTrayMenu())
+    refreshTrayMenu()
     settingsWindow?.setTitle(t('window.title'))
     void registerHotkey().then(syncHotkeyWithFullscreen)
     syncHandsFree(true)
@@ -604,11 +664,16 @@ function buildTrayMenu(): Menu {
   return Menu.buildFromTemplate([
     { label: t('tray.toggle'), click: () => void toggleDictation() },
     { label: t('tray.settings'), click: () => createSettingsWindow() },
+    { label: t('tray.retryFailedDictation'), click: () => void retryFailedDictation(), visible: hasFailedDictation() },
     { label: t('tray.retryEngine'), click: () => void startWhisperServerAtLaunch() },
     { label: t('tray.checkUpdates'), click: () => checkForUpdatesManually(), visible: supportsAutoUpdate },
     { type: 'separator' },
     { label: t('tray.quit'), click: () => app.quit() }
   ])
+}
+
+function refreshTrayMenu(): void {
+  tray?.setContextMenu(buildTrayMenu())
 }
 
 function createTray(): void {
