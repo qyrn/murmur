@@ -18,6 +18,9 @@ body {
   background: transparent;
   overflow: hidden;
   -webkit-app-region: no-drag;
+  pointer-events: none;
+  user-select: none;
+  cursor: default;
 }
 
 .pill {

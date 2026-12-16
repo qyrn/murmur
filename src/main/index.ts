@@ -156,11 +156,11 @@ function setAppState(state: AppState): void {
   overlayWindow?.webContents.send(IpcChannel.OverlayState, state)
   if (overlayVisibleStates.has(state)) {
     if (overlayWindow) {
-      const { x, y } = overlayCoords(settings.overlayPosition)
-      overlayWindow.setPosition(x, y)
+      placeOverlay(overlayWindow, settings.overlayPosition)
       overlayWindow.setAlwaysOnTop(true, 'screen-saver')
+      overlayWindow.showInactive()
+      overlayWindow.setIgnoreMouseEvents(true)
     }
-    overlayWindow?.showInactive()
   } else {
     overlayWindow?.hide()
   }
@@ -187,6 +187,11 @@ function overlayCoords(position: OverlayPosition): { x: number; y: number } {
     default:
       return { x: centerX, y: workArea.y + workArea.height - OVERLAY_HEIGHT - OVERLAY_MARGIN }
   }
+}
+
+function placeOverlay(win: BrowserWindow, position: OverlayPosition): void {
+  win.setBounds({ ...overlayCoords(position), width: OVERLAY_WIDTH, height: OVERLAY_HEIGHT })
+  win.setIgnoreMouseEvents(true)
 }
 
 function pushOverlayConfig(): void {
@@ -605,8 +610,7 @@ function registerIpcHandlers(): void {
     applyLaunchAtStartup(settings.launchAtStartup)
     pushOverlayConfig()
     if (overlayWindow && next.overlayPosition !== previousPosition) {
-      const { x, y } = overlayCoords(next.overlayPosition)
-      overlayWindow.setPosition(x, y)
+      placeOverlay(overlayWindow, next.overlayPosition)
     }
   })
   ipcMain.handle(IpcChannel.GetDictionary, () => loadDictionary())
